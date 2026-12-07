@@ -55,15 +55,6 @@ const EXERCISES = [
   ["Trabajo en el jardín / casa", 3.5],
 ];
 
-const STRAVA_TYPES = {
-  Run: "Carrera", TrailRun: "Trail", VirtualRun: "Carrera virtual", Walk: "Caminata", Hike: "Excursión",
-  Ride: "Ciclismo", VirtualRide: "Ciclismo virtual", EBikeRide: "E-bike", MountainBikeRide: "MTB", GravelRide: "Gravel",
-  Swim: "Natación", WeightTraining: "Pesas", Workout: "Entrenamiento", Yoga: "Yoga", Elliptical: "Elíptica",
-  StairStepper: "Escaladora", Rowing: "Remo", Crossfit: "Crossfit", HighIntensityIntervalTraining: "HIIT",
-  Pilates: "Pilates", Soccer: "Fútbol", Tennis: "Tenis",
-};
-const STRAVA_MET = { Run: 9.8, TrailRun: 9, Walk: 3.5, Hike: 6, Ride: 7.5, Swim: 6, WeightTraining: 5, Workout: 5, Yoga: 2.5, Elliptical: 5, Rowing: 7, HighIntensityIntervalTraining: 8 };
-
 // ---------- Estado ----------
 const STORE = "mcf_v1";
 const DEFAULT_STATE = () => ({
@@ -78,7 +69,7 @@ const DEFAULT_STATE = () => ({
   recent: [],
   savedMeals: [],
   weights: [],
-  strava: { clientId: "", clientSecret: "", accessToken: "", refreshToken: "", expiresAt: 0, athlete: "", lastSync: 0 },
+  strava: { lastImport: 0, lastAdded: 0, total: 0 },
 });
 
 let S = load();
@@ -228,7 +219,6 @@ function viewHoy() {
     <h2>Ejercicio de hoy <small>${r0(t.ex)} kcal</small></h2>
     ${(peekDay(currentDate).exercise || []).map((e) => `<div class="item"><div class="grow"><div class="name">${esc(e.name)}</div><div class="sub">${e.minutes} min ${e.src === "strava" ? '· <span class="badge strava">Strava</span>' : ""}</div></div><div class="kcal">${r0(e.kcal)} kcal</div></div>`).join("") || `<div class="empty">Sin ejercicio registrado todavía.</div>`}
     <div class="meal-actions">
-      ${stravaConnected() ? `<button class="ghost" onclick="A.syncStrava(true)">↻ Sincronizar Strava</button>` : ""}
       <a class="ghost btn" style="background:transparent;color:var(--brand-dark)" href="#ejercicio">Ver ejercicio</a>
     </div>
   </div>
@@ -527,7 +517,6 @@ function confirmQty() {
 }
 
 // ---------- Vista: Ejercicio ----------
-function stravaConnected() { return !!S.strava.refreshToken; }
 function viewEjercicio() {
   const d = peekDay(currentDate);
   const t = totals(currentDate);
@@ -543,14 +532,21 @@ function viewEjercicio() {
       </div>`).join("") || `<div class="empty">Sin ejercicio este día.</div>`}
     <div class="meal-actions"><button class="ghost" onclick="A.exerciseModal()">+ Agregar manual</button></div>
   </div>
-  <div class="card">
-    <h2>Strava <small>${stravaConnected() ? "conectado" : "no conectado"}</small></h2>
-    ${stravaConnected()
-      ? `<div class="small">Cuenta: <b>${esc(st.athlete || "Strava")}</b><br><span class="muted">Última sincronización: ${st.lastSync ? new Date(st.lastSync).toLocaleString("es-CL") : "nunca"}</span></div>
-         <div class="notice">Tus entrenamientos llegan así: reloj → Huawei Health → Strava → MyControlFit. Se sincroniza solo al abrir la app.</div>
-         <button class="block" onclick="A.syncStrava(true)">↻ Sincronizar ahora</button>`
-      : `<div class="small muted">Conecta Strava para traer automáticamente los entrenamientos de tu reloj.</div>
-         <button class="block" style="margin-top:8px" onclick="location.hash='#ajustes';setTimeout(()=>document.getElementById('stravaCard')?.scrollIntoView(),50)">Configurar Strava</button>`}
+  <div class="card" id="stravaCard">
+    <h2>Importar de Strava <small>${st.lastImport ? "último: " + esc(new Date(st.lastImport).toLocaleDateString("es-CL")) : ""}</small></h2>
+    <div class="small">Trae tus entrenamientos del reloj (Huawei Health → Strava) usando el archivo gratuito de Strava.</div>
+    <label>¿Qué actividades importar?</label>
+    <select id="impRange"><option value="30">Últimos 30 días</option><option value="90" selected>Últimos 90 días</option><option value="0">Todo el historial</option></select>
+    <label class="btn block center" style="margin-top:10px;color:var(--on-brand);font-size:16px;cursor:pointer">⬆ Elegir archivo de Strava (.zip o .csv)<input type="file" accept=".zip,.csv,application/zip,text/csv" class="hidden" onchange="A.importStrava(this.files[0]);this.value=''"></label>
+    <div class="small muted" style="margin-top:6px">Las actividades ya importadas no se duplican. El archivo se lee en el teléfono, no se sube a ningún lado.</div>
+    <details style="margin-top:8px"><summary class="small" style="cursor:pointer;color:var(--brand-dark);font-weight:600">¿Cómo descargo el archivo?</summary>
+      <ol class="steps">
+        <li>Entra a <b>strava.com</b> → foto de perfil → <b>Ajustes</b> → <b>Mi cuenta</b>.</li>
+        <li>En "Descargar o eliminar tu cuenta" toca <b>Empezar</b> y luego <b>Solicitar tu archivo</b> (paso 2, no el de eliminar).</li>
+        <li>Strava te envía un correo con el enlace (puede tardar unas horas). Descarga el ZIP.</li>
+        <li>Vuelve aquí y elige ese ZIP. No hace falta descomprimirlo.</li>
+      </ol>
+    </details>
   </div>
   <div class="small muted" style="padding:0 6px">${S.profile.addExercise ? "Las calorías de ejercicio se suman a tu meta del día." : "Las calorías de ejercicio NO se suman a tu meta (puedes cambiarlo en Perfil)."}</div>`;
 }
@@ -586,93 +582,188 @@ function saveExercise() {
 }
 function currentWeight() { return S.weights.at(-1)?.kg || S.profile.weight; }
 
-// ---------- Strava ----------
-const STRAVA_SCOPE = "read,activity:read_all";
-function redirectUri() { return location.origin + location.pathname; }
+// ---------- Importar actividades desde el archivo de Strava ----------
+// Strava permite descargar gratis un archivo (ZIP) con todas tus actividades.
+// Dentro viene "activities.csv"; aquí lo leemos sin subir nada a internet.
 
-function stravaConnect() {
-  const id = $("#stClientId").value.trim(), secret = $("#stSecret").value.trim();
-  if (!id || !secret) return toast("Ingresa el Client ID y el Client Secret");
-  S.strava.clientId = id; S.strava.clientSecret = secret; save();
-  const state = uid(); sessionStorage.setItem("mcf_oauth", state);
-  const url = `https://www.strava.com/oauth/authorize?client_id=${encodeURIComponent(id)}&response_type=code&redirect_uri=${encodeURIComponent(redirectUri())}&approval_prompt=auto&scope=${STRAVA_SCOPE}&state=${state}`;
-  location.href = url;
-}
-async function handleOAuthReturn() {
-  const q = new URLSearchParams(location.search);
-  if (!q.has("code") && !q.has("error")) return;
-  const code = q.get("code"), state = q.get("state"), err = q.get("error");
-  history.replaceState(null, "", location.pathname + "#ejercicio");
-  if (err) return toast("Conexión con Strava cancelada");
-  if (state !== sessionStorage.getItem("mcf_oauth")) return toast("No se pudo validar la respuesta de Strava. Intenta de nuevo.");
-  if (!(q.get("scope") || "").includes("activity:read")) toast("Debes permitir el acceso a tus actividades");
-  try {
-    const data = await stravaToken({ code, grant_type: "authorization_code" });
-    S.strava.athlete = [data.athlete?.firstname, data.athlete?.lastname].filter(Boolean).join(" ");
-    save(); toast("¡Strava conectado!");
-    await syncStrava(true, 30);
-  } catch (e) {
-    toast("Error al conectar Strava: " + e.message);
+// Lee un archivo dentro de un ZIP leyendo solo las partes necesarias (el ZIP puede pesar cientos de MB).
+async function readZipEntry(file, match) {
+  const tailSize = Math.min(file.size, 70000);
+  const tailStart = file.size - tailSize;
+  const tail = new DataView(await file.slice(tailStart).arrayBuffer());
+  let e = -1;
+  for (let i = tailSize - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error("El archivo no es un ZIP válido");
+  let cdSize = tail.getUint32(e + 12, true), cdOff = tail.getUint32(e + 16, true);
+  if (cdOff === 0xffffffff || cdSize === 0xffffffff) { // ZIP64
+    const loc = e - 20;
+    if (loc < 0 || tail.getUint32(loc, true) !== 0x07064b50) throw new Error("ZIP no compatible");
+    const z64off = Number(tail.getBigUint64(loc + 8, true));
+    const z64 = new DataView(await file.slice(z64off, z64off + 56).arrayBuffer());
+    cdSize = Number(z64.getBigUint64(40, true)); cdOff = Number(z64.getBigUint64(48, true));
   }
+  const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const dec = new TextDecoder();
+  let p = 0;
+  while (p + 46 <= cd.byteLength && cd.getUint32(p, true) === 0x02014b50) {
+    const method = cd.getUint16(p + 10, true);
+    let comp = cd.getUint32(p + 20, true), uncomp = cd.getUint32(p + 24, true);
+    const nLen = cd.getUint16(p + 28, true), xLen = cd.getUint16(p + 30, true), cLen = cd.getUint16(p + 32, true);
+    let local = cd.getUint32(p + 42, true);
+    const name = dec.decode(new Uint8Array(cd.buffer, p + 46, nLen));
+    if (comp === 0xffffffff || uncomp === 0xffffffff || local === 0xffffffff) { // campos ZIP64 en "extra"
+      let x = p + 46 + nLen;
+      const xEnd = x + xLen;
+      while (x + 4 <= xEnd) {
+        const id = cd.getUint16(x, true), sz = cd.getUint16(x + 2, true);
+        if (id === 1) {
+          let q = x + 4;
+          if (uncomp === 0xffffffff) { uncomp = Number(cd.getBigUint64(q, true)); q += 8; }
+          if (comp === 0xffffffff) { comp = Number(cd.getBigUint64(q, true)); q += 8; }
+          if (local === 0xffffffff) { local = Number(cd.getBigUint64(q, true)); }
+        }
+        x += 4 + sz;
+      }
+    }
+    if (match(name)) {
+      const lh = new DataView(await file.slice(local, local + 30).arrayBuffer());
+      const start = local + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+      const blob = file.slice(start, start + comp);
+      if (method === 0) return blob.text();
+      if (method === 8) return new Response(blob.stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+      throw new Error("Compresión no compatible");
+    }
+    p += 46 + nLen + xLen + cLen;
+  }
+  return null;
 }
-async function stravaToken(params) {
-  const body = new URLSearchParams({ client_id: S.strava.clientId, client_secret: S.strava.clientSecret, ...params });
-  const res = await fetch("https://www.strava.com/oauth/token", { method: "POST", body });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.message || "HTTP " + res.status);
-  S.strava.accessToken = data.access_token;
-  S.strava.refreshToken = data.refresh_token;
-  S.strava.expiresAt = data.expires_at * 1000;
-  save();
-  return data;
+
+// CSV con comillas, comas y saltos de línea dentro de los campos
+function parseCSV(text) {
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  const sep = (text.split("\n")[0].match(/;/g) || []).length > (text.split("\n")[0].match(/,/g) || []).length ? ";" : ",";
+  const rows = []; let row = [], field = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else q = false; }
+      else field += c;
+    } else if (c === '"') q = true;
+    else if (c === sep) { row.push(field); field = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(field); field = ""; rows.push(row); row = [];
+    } else field += c;
+  }
+  if (field || row.length) { row.push(field); rows.push(row); }
+  return rows.filter((r) => r.some((v) => v.trim() !== ""));
 }
-async function stravaFetch(path) {
-  if (Date.now() > S.strava.expiresAt - 120000) await stravaToken({ grant_type: "refresh_token", refresh_token: S.strava.refreshToken });
-  const res = await fetch("https://www.strava.com/api/v3" + path, { headers: { Authorization: "Bearer " + S.strava.accessToken } });
-  if (res.status === 401) throw new Error("Permiso de Strava vencido: vuelve a conectar");
-  if (res.status === 429) throw new Error("Strava pide esperar unos minutos (límite de consultas)");
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  return res.json();
+
+const MONTHS = { jan: 0, ene: 0, feb: 1, mar: 2, apr: 3, abr: 3, may: 4, jun: 5, jul: 6, aug: 7, ago: 7, sep: 8, set: 8, oct: 9, nov: 10, dec: 11, dic: 11 };
+// Strava entrega la fecha en hora UTC; la pasamos al día local del teléfono
+function parseStravaDate(s) {
+  s = normalize(String(s).trim()).replace(/\s+/g, " ");
+  let y, mo, d, h = 0, mi = 0, se = 0, ap = "";
+  let m = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})[ t](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (m) { [y, mo, d, h, mi, se] = [m[1], m[2] - 1, m[3], m[4], m[5], m[6] || 0]; }
+  else if ((m = s.match(/([a-z]{3})[a-z]*\.? (\d{1,2}),? (\d{4}),? (\d{1,2}):(\d{2})(?::(\d{2}))? ?([ap])?/))) {
+    [mo, d, y, h, mi, se, ap] = [MONTHS[m[1]], m[2], m[3], m[4], m[5], m[6] || 0, m[7] || ""];
+  } else if ((m = s.match(/(\d{1,2}) (?:de )?([a-z]{3})[a-z]*\.? (?:de )?(\d{4}),? (\d{1,2}):(\d{2})(?::(\d{2}))? ?([ap])?/))) {
+    [d, mo, y, h, mi, se, ap] = [m[1], MONTHS[m[2]], m[3], m[4], m[5], m[6] || 0, m[7] || ""];
+  } else return null;
+  if (mo === undefined) return null;
+  h = Number(h);
+  if (ap === "p" && h < 12) h += 12;
+  if (ap === "a" && h === 12) h = 0;
+  const dt = new Date(Date.UTC(Number(y), Number(mo), Number(d), h, Number(mi), Number(se)));
+  return isNaN(dt) ? null : dt;
 }
-let syncing = false;
-async function syncStrava(manual = false, daysBack = 0) {
-  if (!stravaConnected() || syncing) return;
-  if (!navigator.onLine) { if (manual) toast("Sin internet"); return; }
-  syncing = true; setSyncStatus("Sincronizando…");
+const num = (v) => {
+  let s = String(v ?? "").trim();
+  if (!s) return 0;
+  if (s.includes(",") && !s.includes(".")) s = s.replace(",", ".");
+  else s = s.replace(/,/g, "");
+  return Number(s) || 0;
+};
+function metForType(t) {
+  const n = normalize(t);
+  const table = [[/run|carrera|correr|trote/, 9.8], [/walk|caminat|caminar/, 3.5], [/hike|excurs|sender/, 6], [/swim|natac/, 6],
+    [/row|remo/, 7], [/weight|pesas|fuerza|strength/, 5], [/yoga|pilates|estir/, 2.5], [/hiit|interval|crossfit/, 8],
+    [/ellip|eliptic/, 5], [/ride|bici|cicl|bike/, 7.5]];
+  for (const [re, met] of table) if (re.test(n)) return met;
+  return 5;
+}
+
+function stravaActivitiesFromCSV(text) {
+  const rows = parseCSV(text);
+  if (rows.length < 2) throw new Error("El archivo no tiene actividades");
+  const head = rows[0].map((h) => normalize(h).trim());
+  const find = (aliases, last = false) => {
+    const idx = head.map((h, i) => (aliases.some((a) => h === a || h.startsWith(a + " (")) ? i : -1)).filter((i) => i >= 0);
+    return idx.length ? (last ? idx.at(-1) : idx[0]) : -1;
+  };
+  const col = {
+    id: find(["activity id", "id de actividad", "id de la actividad"]),
+    date: find(["activity date", "fecha de la actividad", "fecha de actividad"]),
+    name: find(["activity name", "nombre de la actividad", "nombre de actividad"]),
+    type: find(["activity type", "tipo de actividad", "tipo de la actividad"]),
+    elapsed: find(["elapsed time", "tiempo transcurrido"]),
+    moving: find(["moving time", "tiempo en movimiento"]),
+    hr: find(["average heart rate", "frecuencia cardiaca media", "frecuencia cardiaca promedio", "frecuencia cardiaca prom."]),
+    kcal: find(["calories", "calorias"]),
+  };
+  const distCols = head.map((h, i) => (h === "distance" || h === "distancia" || h.startsWith("distance (") || h.startsWith("distancia (") ? i : -1)).filter((i) => i >= 0);
+  if (col.id < 0 || col.date < 0) throw new Error('No encontré las columnas de Strava en el archivo. ¿Es "activities.csv"?');
+  return rows.slice(1).map((r) => {
+    const date = parseStravaDate(r[col.date]);
+    if (!date || !r[col.id]) return null;
+    const secs = num(r[col.moving]) || num(r[col.elapsed]);
+    // Strava trae "Distance" dos veces: la primera en km y la segunda en metros
+    let meters = 0;
+    if (distCols.length > 1) meters = num(r[distCols.at(-1)]);
+    else if (distCols.length === 1) meters = num(r[distCols[0]]) * 1000;
+    return {
+      id: String(r[col.id]).trim(), date, name: (r[col.name] || "").trim(), type: (r[col.type] || "").trim(),
+      minutes: r0(secs / 60), seconds: secs, meters, hr: num(r[col.hr]), kcal: num(r[col.kcal]),
+    };
+  }).filter(Boolean);
+}
+
+async function importStrava(file) {
+  if (!file) return;
+  const range = Number($("#impRange")?.value || 90);
+  setSyncStatus("Leyendo archivo…");
   try {
-    const since = daysBack ? Date.now() - daysBack * 864e5 : Math.max(S.strava.lastSync - 3 * 864e5, Date.now() - 30 * 864e5);
+    let text;
+    if (/\.zip$/i.test(file.name) || file.type.includes("zip")) {
+      text = await readZipEntry(file, (n) => /(^|\/)activities\.csv$/i.test(n));
+      if (text == null) throw new Error('El ZIP no contiene "activities.csv"');
+    } else text = await file.text();
+    const acts = stravaActivitiesFromCSV(text);
     const known = new Set();
     for (const k in S.days) {
       for (const e of S.days[k].exercise || []) if (e.stravaId) known.add(String(e.stravaId));
       for (const id of S.days[k].ignoredStrava || []) known.add(String(id)); // eliminadas a mano: no reimportar
     }
-    let page = 1, added = 0;
-    while (page <= 5) {
-      const list = await stravaFetch(`/athlete/activities?after=${Math.floor(since / 1000)}&per_page=50&page=${page}`);
-      for (const a of list) {
-        if (known.has(String(a.id))) continue;
-        let kcal = 0, estimated = false;
-        try { const det = await stravaFetch(`/activities/${a.id}`); kcal = det.calories || 0; } catch {}
-        if (!kcal && a.kilojoules) kcal = a.kilojoules; // en ciclismo, kJ de trabajo ≈ kcal gastadas
-        if (!kcal) { kcal = (STRAVA_MET[a.sport_type] || STRAVA_MET[a.type] || 5) * currentWeight() * (a.moving_time / 3600); estimated = true; }
-        const k = (a.start_date_local || "").slice(0, 10);
-        day(k).exercise.push({
-          id: uid(), stravaId: String(a.id), src: "strava", name: a.name || "Actividad",
-          type: STRAVA_TYPES[a.sport_type] || STRAVA_TYPES[a.type] || a.sport_type || "",
-          minutes: r0(a.moving_time / 60), distance: a.distance || 0, hr: a.average_heartrate || 0, kcal: r0(kcal), estimated,
-        });
-        known.add(String(a.id)); added++;
-      }
-      if (list.length < 50) break;
-      page++;
+    const since = range ? Date.now() - range * 864e5 : 0;
+    let added = 0, estimatedCount = 0;
+    for (const a of acts) {
+      if (known.has(a.id) || a.date.getTime() < since) continue;
+      let kcal = a.kcal, estimated = false;
+      if (!kcal) { kcal = metForType(a.type) * currentWeight() * (a.seconds / 3600); estimated = true; estimatedCount++; }
+      day(dateKey(a.date)).exercise.push({
+        id: uid(), stravaId: a.id, src: "strava", name: a.name || a.type || "Actividad", type: a.type,
+        minutes: a.minutes, distance: a.meters, hr: a.hr, kcal: r0(kcal), estimated,
+      });
+      known.add(a.id); added++;
     }
-    S.strava.lastSync = Date.now(); save();
-    if (manual || added) toast(added ? `Strava: ${added} actividad(es) nueva(s)` : "Strava: sin actividades nuevas");
-    rerender();
+    S.strava = { lastImport: Date.now(), lastAdded: added, total: acts.length };
+    save(); rerender();
+    toast(added ? `Importadas ${added} actividades nuevas${estimatedCount ? ` (${estimatedCount} con calorías estimadas)` : ""}` : "No había actividades nuevas para importar");
   } catch (e) {
-    if (manual) toast("Strava: " + e.message);
+    toast("No se pudo importar: " + e.message);
   } finally {
-    syncing = false; setSyncStatus("");
+    setSyncStatus("");
   }
 }
 function setSyncStatus(t) { $("#syncStatus").textContent = t; }
@@ -760,7 +851,7 @@ function saveWeight() {
 
 // ---------- Vista: Perfil / Ajustes ----------
 function viewAjustes() {
-  const p = S.profile, g = goals(), st = S.strava;
+  const p = S.profile, g = goals();
   const opt = (v, cur, label) => `<option value="${v}" ${String(v) === String(cur) ? "selected" : ""}>${label}</option>`;
   $("#view").innerHTML = `
   ${!p.setupDone ? `<div class="card"><h2>¡Bienvenido a MyControlFit!</h2><div class="small">Completa tus datos para calcular tu meta diaria de calorías. Todo se guarda solo en este teléfono.</div></div>` : ""}
@@ -774,7 +865,7 @@ function viewAjustes() {
     </div>
     <label>Nivel de actividad diaria</label>
     <select id="pAct">${ACTIVITY.map(([v, l]) => opt(v, p.activity, l)).join("")}</select>
-    <div class="small muted" style="margin-top:4px">Si conectas Strava y sumas el ejercicio a tu meta, elige "Sedentario" o "Ligero" para no contar dos veces el ejercicio.</div>
+    <div class="small muted" style="margin-top:4px">Si importas tus entrenamientos y sumas el ejercicio a tu meta, elige "Sedentario" o "Ligero" para no contar dos veces el ejercicio.</div>
   </div>
   <div class="card">
     <h2>Mi objetivo</h2>
@@ -796,25 +887,6 @@ function viewAjustes() {
     <button class="block" onclick="A.saveProfile()">${p.setupDone ? "Guardar cambios" : "Guardar y comenzar"}</button>
   </div>
 
-  <div class="card" id="stravaCard">
-    <h2>Conexión con Strava <small>${stravaConnected() ? "✅ conectado" : ""}</small></h2>
-    ${stravaConnected() ? `
-      <div class="small">Conectado como <b>${esc(st.athlete || "tu cuenta")}</b>.</div>
-      <div class="row" style="margin-top:8px"><button class="secondary grow" onclick="A.syncStrava(true)">↻ Sincronizar</button><button class="danger" onclick="A.stravaDisconnect()">Desconectar</button></div>
-      <button class="ghost" onclick="A.syncStrava(true, 30)">Volver a revisar los últimos 30 días</button>` : `
-      <div class="small">Strava no permite apps sin registrar, así que primero creas tu "llave" gratis (una sola vez, 3 minutos):</div>
-      <ol class="steps">
-        <li>Entra a <b>strava.com/settings/api</b> (con tu cuenta de Strava, idealmente desde el computador).</li>
-        <li>Completa: Nombre de la aplicación <code>MyControlFit</code>, Categoría "Visualizer", Sitio web <code>${esc(location.origin)}</code>.</li>
-        <li>En <b>Authorization Callback Domain</b> escribe exactamente: <code>${esc(location.hostname)}</code></li>
-        <li>Sube cualquier imagen como ícono y guarda. Copia el <b>Client ID</b> y el <b>Client Secret</b> aquí abajo.</li>
-      </ol>
-      <label>Client ID</label><input id="stClientId" inputmode="numeric" value="${esc(st.clientId)}">
-      <label>Client Secret</label><input id="stSecret" type="password" value="${esc(st.clientSecret)}" autocomplete="off">
-      <button class="block" style="margin-top:12px;background:#F97316;color:#fff" onclick="A.stravaConnect()">Conectar con Strava</button>
-      <div class="small muted" style="margin-top:6px">La llave queda guardada solo en este teléfono.</div>`}
-  </div>
-
   <div class="card">
     <h2>Respaldo de datos</h2>
     <div class="small muted">Tus datos viven solo en este teléfono. Descarga un respaldo de vez en cuando (por ejemplo, a Google Drive).</div>
@@ -824,7 +896,7 @@ function viewAjustes() {
     </div>
     <button class="danger block" style="margin-top:10px" onclick="A.resetAll()">Borrar todos los datos</button>
   </div>
-  <div class="center small muted">MyControlFit · versión 1.0</div>`;
+  <div class="center small muted">MyControlFit · versión 1.1</div>`;
 }
 function saveProfile() {
   const n = (id) => Number(String($(id).value).replace(",", ".")) || 0;
@@ -846,16 +918,8 @@ function saveProfile() {
   save(); toast("Perfil guardado");
   if (first) location.hash = "#hoy"; else rerender();
 }
-function stravaDisconnect() {
-  if (!confirm("¿Desconectar Strava? Las actividades ya importadas se mantienen.")) return;
-  const token = S.strava.accessToken;
-  if (token) fetch("https://www.strava.com/oauth/deauthorize", { method: "POST", headers: { Authorization: "Bearer " + token } }).catch(() => {});
-  S.strava = { ...S.strava, accessToken: "", refreshToken: "", expiresAt: 0, athlete: "", lastSync: 0 };
-  save(); rerender();
-}
 function exportData() {
-  const copy = { ...S, strava: { ...S.strava, clientSecret: "", accessToken: "", refreshToken: "" } };
-  const blob = new Blob([JSON.stringify(copy, null, 1)], { type: "application/json" });
+  const blob = new Blob([JSON.stringify(S, null, 1)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = `mycontrolfit-respaldo-${dateKey()}.json`;
@@ -868,10 +932,8 @@ async function importData(file) {
     const data = JSON.parse(await file.text());
     if (!data.profile || !data.days) throw new Error();
     if (!confirm("Esto reemplazará los datos actuales por los del respaldo. ¿Continuar?")) return;
-    const keepStrava = S.strava;
     localStorage.setItem(STORE, JSON.stringify(data));
     S = load();
-    if (!S.strava.refreshToken) S.strava = { ...S.strava, ...keepStrava };
     save(); toast("Respaldo restaurado"); rerender();
   } catch { toast("El archivo no es un respaldo válido"); }
 }
@@ -884,7 +946,7 @@ function resetAll() {
 const A = {
   closeModal, openPicker, localSearch, onlineSearch, startScanner, stopScanner, lookupBarcode, saveCustomFood,
   qtyModal, qtyUpdate, confirmQty, exerciseModal, exUpdate, saveExercise, weightModal, saveWeight, saveProfile,
-  stravaConnect, stravaDisconnect, syncStrava, exportData, importData, resetAll,
+  importStrava, exportData, importData, resetAll,
   shiftDate(n) { currentDate = addDays(currentDate, n); rerender(); },
   pickerTab(t) { stopScanner(); picker.tab = t; renderPicker(); },
   searchOnlineFrom() { picker.tab = "online"; renderPicker(); onlineSearch(); },
@@ -946,13 +1008,10 @@ window.A = A;
 
 // ---------- Inicio ----------
 window.addEventListener("hashchange", route);
-window.addEventListener("DOMContentLoaded", async () => {
+window.addEventListener("DOMContentLoaded", () => {
+  // Limpia datos de la antigua conexión directa con Strava (ya no se usa)
+  if (S.strava && ("clientSecret" in S.strava || "refreshToken" in S.strava)) { S.strava = { lastImport: 0, lastAdded: 0, total: 0 }; save(); }
   route();
-  await handleOAuthReturn();
-  if (stravaConnected() && Date.now() - S.strava.lastSync > 20 * 60000) syncStrava(false);
-});
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && stravaConnected() && Date.now() - S.strava.lastSync > 20 * 60000) syncStrava(false);
 });
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
