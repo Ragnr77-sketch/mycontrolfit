@@ -47,6 +47,9 @@ const BASE_FOODS = [
   ["Jurel en lata (al natural)", 140, 22, 0, 6, 100, "1/4 tarro"],
   ["Atún en agua (lata)", 116, 26, 0, 1, 80, "1 lata escurrida"],
   ["Huevo", 143, 12.6, 0.7, 9.5, 55, "1 unidad"],
+  ["Huevo duro / cocido", 155, 12.6, 1.1, 10.6, 50, "1 unidad"],
+  ["Huevo frito", 196, 13.6, 0.8, 15, 46, "1 unidad"],
+  ["Huevos revueltos", 149, 10, 1.6, 11, 100, "2 huevos"],
   ["Clara de huevo", 52, 11, 0.7, 0.2, 33, "1 clara"],
 
   // Lácteos

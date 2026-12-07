@@ -251,6 +251,7 @@ function viewDiario() {
         </div>`).join("")}
       <div class="meal-actions">
         <button class="ghost" onclick="A.openPicker('${m}')">+ Agregar alimento</button>
+        <button class="ghost" onclick="A.openPicker('${m}');A.startScanner()" aria-label="Escanear código de barras">📷 Escanear</button>
         ${items.length ? `<button class="ghost" onclick="A.saveMealModal('${m}')">Guardar como comida</button>` : `<button class="ghost" onclick="A.copyYesterday('${m}')">Copiar de ayer</button>`}
       </div>
     </div>`;
@@ -278,12 +279,13 @@ function renderPicker() {
   let body = "";
   if (picker.tab === "buscar") {
     body = `<input id="q" type="search" placeholder="Ej: marraqueta, palta, pollo…" value="${esc(picker.query)}" oninput="A.localSearch(this.value)" autocomplete="off">
+      <button class="secondary block" style="margin-top:8px" onclick="A.startScanner()">📷 Escanear código de barras</button>
       <div id="results" style="margin-top:8px"></div>`;
   } else if (picker.tab === "online") {
     body = `<div class="row"><input id="oq" class="grow" type="search" placeholder="Producto o marca" value="${esc(picker.query)}" onkeydown="if(event.key==='Enter')A.onlineSearch()">
       <button onclick="A.onlineSearch()">Buscar</button></div>
       <button class="secondary block" style="margin-top:8px" onclick="A.startScanner()">📷 Escanear código de barras</button>
-      <div id="scanBox"></div>
+      <div class="row" style="margin-top:8px"><input id="manualCode" class="grow" inputmode="numeric" placeholder="…o escribe el número del código de barras" onkeydown="if(event.key==='Enter')A.manualCode()"><button class="secondary" onclick="A.manualCode()">Ir</button></div>
       <div class="small muted" style="margin-top:6px">Datos de Open Food Facts (base abierta y gratuita). Requiere internet.</div>
       <div id="results" style="margin-top:8px"></div>`;
   } else if (picker.tab === "mis") {
@@ -326,12 +328,14 @@ function localSearch(q) {
     const all = [...customFoodsList(), ...S.recent.filter((f) => f.src === "off"), ...baseFoods];
     const seen = new Set();
     const words = n.split(/\s+/);
-    const hits = all.filter((f) => {
-      if (seen.has(f.key)) return false;
+    const scored = [];
+    for (const f of all) {
+      if (seen.has(f.key)) continue;
       const name = normalize(f.name + " " + (f.brand || ""));
-      if (words.every((w) => name.includes(w))) { seen.add(f.key); return true; }
-      return false;
-    }).slice(0, 40);
+      const score = words.filter((w) => w.length > 1 && name.includes(w)).length;
+      if (score) { seen.add(f.key); scored.push([score + (name.startsWith(words[0]) ? 0.5 : 0), f]); }
+    }
+    const hits = scored.sort((a, b) => b[0] - a[0]).map((x) => x[1]).slice(0, 40);
     html = hits.map(resultRow).join("") || `<div class="empty">Sin resultados locales.</div>`;
     html += `<button class="ghost block" onclick="A.searchOnlineFrom()">Buscar "${esc(q)}" en línea</button>`;
   }
@@ -344,15 +348,29 @@ async function onlineSearch() {
   if (!q) return;
   const box = $("#results");
   box.innerHTML = `<div class="empty">Buscando…</div>`;
+  if (!navigator.onLine) { box.innerHTML = `<div class="empty">Sin conexión a internet.</div>`; return; }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
   try {
-    const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=25&fields=code,product_name,product_name_es,brands,nutriments,serving_quantity,serving_size`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(res.status);
+    const fields = "code,product_name,product_name_es,brands,nutriments,serving_quantity,countries_tags";
+    const url = `https://search.openfoodfacts.org/search?q=${encodeURIComponent(q)}&page_size=40&langs=es,en&fields=${fields}`;
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
-    onlineResults = (data.products || []).map(offToFood).filter(Boolean);
+    const words = normalize(q).split(/\s+/).filter((w) => w.length > 1);
+    const items = (data.hits || data.products || []).map((p) => {
+      const f = offToFood(p);
+      if (!f) return null;
+      const name = normalize(f.name + " " + (f.brand || ""));
+      const chile = (p.countries_tags || []).includes("en:chile") ? 2 : 0;
+      return [chile + words.filter((w) => name.includes(w)).length, f];
+    }).filter(Boolean);
+    onlineResults = items.sort((x, y) => y[0] - x[0]).map((x) => x[1]).slice(0, 25);
     showOnlineResults();
   } catch (e) {
-    box.innerHTML = `<div class="empty">No se pudo buscar (¿sin internet?). Intenta de nuevo o crea el alimento a mano.</div>`;
+    box.innerHTML = `<div class="empty">${e.name === "AbortError" ? "La búsqueda tardó demasiado." : "No se pudo buscar en línea."} Intenta de nuevo, escanea el código o crea el alimento en "Crear".</div>`;
+  } finally {
+    clearTimeout(timer);
   }
 }
 function showOnlineResults() {
@@ -367,7 +385,7 @@ function offToFood(p) {
   if (!name || kcal == null) return null;
   const serving = Number(p.serving_quantity) || 0;
   return {
-    key: "o:" + p.code, name, brand: (p.brands || "").split(",")[0].trim(), barcode: p.code, src: "off",
+    key: "o:" + p.code, name, brand: (Array.isArray(p.brands) ? p.brands[0] || "" : String(p.brands || "").split(",")[0]).replace(/^xx:/, "").trim(), barcode: p.code, src: "off",
     kcal: r1(kcal), p: r1(n.proteins_100g), c: r1(n.carbohydrates_100g), f: r1(n.fat_100g),
     portion: serving > 0 && serving < 2000 ? r0(serving) : 100,
     portionLabel: serving > 0 && serving < 2000 ? "1 porción" : "100 g",
@@ -376,6 +394,8 @@ function offToFood(p) {
 async function lookupBarcode(code) {
   const box = $("#results");
   if (box) box.innerHTML = `<div class="empty">Buscando código ${esc(code)}…</div>`;
+  code = String(code || "").replace(/\D/g, "");
+  if (!code) return toast("Escribe el número del código de barras");
   const mine = S.customFoods.find((f) => f.barcode === code);
   if (mine) { const f = { ...mine, key: "c:" + mine.id, src: "custom" }; foodIndex[f.key] = f; return qtyModal(f.key); }
   try {
@@ -390,28 +410,51 @@ async function lookupBarcode(code) {
   }
 }
 
-// Escáner con la cámara (BarcodeDetector de Chrome en Android)
+// Escáner con la cámara (BarcodeDetector de Chrome en Android), en pantalla completa
 let scanStream = null, scanTimer = null;
+function scanOverlay(html) {
+  let o = $("#scanOverlay");
+  if (!o) { o = document.createElement("div"); o.id = "scanOverlay"; o.className = "scan-overlay"; document.body.appendChild(o); }
+  o.innerHTML = html;
+  return o;
+}
+function scanFail(msg) {
+  stopScanner();
+  scanOverlay(`<div class="scan-msg"><p>${msg}</p>
+    <label style="color:#fff">Número del código de barras</label>
+    <input id="scanManual" inputmode="numeric" placeholder="7801234567890">
+    <div class="row" style="margin-top:12px"><button class="grow" onclick="A.manualCode('scanManual')">Buscar</button><button class="secondary" onclick="A.stopScanner()">Cerrar</button></div></div>`);
+}
 async function startScanner() {
-  const box = $("#scanBox");
-  if (!("BarcodeDetector" in window)) {
-    box.innerHTML = `<div class="notice">Este navegador no puede leer códigos con la cámara. Escribe el número que aparece bajo las barras:</div>
-      <div class="row"><input id="manualCode" inputmode="numeric" placeholder="7801234567890"><button onclick="A.lookupBarcode(document.getElementById('manualCode').value.trim())">Buscar</button></div>`;
-    return;
+  let detector = null;
+  if ("BarcodeDetector" in window) {
+    try {
+      const supported = await BarcodeDetector.getSupportedFormats();
+      const formats = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"].filter((f) => supported.includes(f));
+      if (formats.length) detector = new BarcodeDetector({ formats });
+    } catch {}
   }
+  if (!detector) return scanFail("Este teléfono no permite leer códigos con la cámara desde la app. Escribe el número que aparece bajo las barras:");
+  if (!navigator.mediaDevices?.getUserMedia) return scanFail("No hay acceso a la cámara en este navegador. Escribe el número del código:");
+  scanOverlay(`<div class="scan-msg"><p>Abriendo la cámara…</p><button class="secondary" onclick="A.stopScanner()">Cancelar</button></div>`);
   try {
-    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-  } catch {
-    box.innerHTML = `<div class="notice">No se pudo abrir la cámara. Revisa el permiso de cámara del navegador.</div>`;
-    return;
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } }, audio: false });
+  } catch (e) {
+    const why = e.name === "NotAllowedError" ? "No hay permiso para usar la cámara. Actívalo en Ajustes → Apps → ControlFit (o Chrome) → Permisos → Cámara."
+      : e.name === "NotFoundError" ? "No se encontró una cámara." : "No se pudo abrir la cámara (" + esc(e.name || e.message) + ").";
+    return scanFail(why + "<br><br>Mientras tanto, escribe el número del código:");
   }
-  box.innerHTML = `<video class="scanner" id="scanVideo" playsinline muted style="margin-top:8px"></video>
-    <div class="row" style="margin-top:6px"><span class="small muted grow">Apunta al código de barras…</span><button class="ghost" onclick="A.stopScanner()">Detener</button></div>`;
+  if (!scanStream) return;
+  scanOverlay(`<video id="scanVideo" playsinline muted autoplay></video>
+    <div class="scan-frame"></div>
+    <div class="scan-bar"><span id="scanHint">Apunta al código de barras</span><button class="secondary" onclick="A.stopScanner()">Cancelar</button></div>`);
   const video = $("#scanVideo");
   video.srcObject = scanStream;
-  await video.play();
-  const detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"] });
+  try { await video.play(); } catch {}
+  let busy = false;
   scanTimer = setInterval(async () => {
+    if (busy || video.readyState < 2) return;
+    busy = true;
     try {
       const codes = await detector.detect(video);
       if (codes.length) {
@@ -421,12 +464,13 @@ async function startScanner() {
         lookupBarcode(code);
       }
     } catch {}
-  }, 350);
+    busy = false;
+  }, 250);
 }
 function stopScanner() {
   clearInterval(scanTimer); scanTimer = null;
   if (scanStream) { scanStream.getTracks().forEach((t) => t.stop()); scanStream = null; }
-  const box = $("#scanBox"); if (box) box.innerHTML = "";
+  $("#scanOverlay")?.remove();
 }
 
 // Formulario de alimento propio
@@ -917,7 +961,7 @@ function viewAjustes() {
     </div>
     <button class="danger block" style="margin-top:10px" onclick="A.resetAll()">Borrar todos los datos</button>
   </div>
-  <div class="center small muted">MyControlFit · versión 1.2</div>`;
+  <div class="center small muted">MyControlFit · versión 1.3</div>`;
 }
 function saveProfile() {
   const n = (id) => Number(String($(id).value).replace(",", ".")) || 0;
@@ -970,6 +1014,7 @@ const A = {
   importStrava, exportData, importData, resetAll,
   shiftDate(n) { currentDate = addDays(currentDate, n); rerender(); },
   pickerTab(t) { stopScanner(); picker.tab = t; renderPicker(); },
+  manualCode(id = "manualCode") { const v = $("#" + id)?.value || ""; stopScanner(); lookupBarcode(v); },
   searchOnlineFrom() { picker.tab = "online"; renderPicker(); onlineSearch(); },
   qtyMode(m) {
     qtyState.mode = m;
