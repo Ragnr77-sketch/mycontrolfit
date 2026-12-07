@@ -536,7 +536,7 @@ function viewEjercicio() {
     <h2>Importar de Strava <small>${st.lastImport ? "último: " + esc(new Date(st.lastImport).toLocaleDateString("es-CL")) : ""}</small></h2>
     <div class="small">Trae tus entrenamientos del reloj (Huawei Health → Strava) usando el archivo gratuito de Strava.</div>
     <label>¿Qué actividades importar?</label>
-    <select id="impRange"><option value="30">Últimos 30 días</option><option value="90" selected>Últimos 90 días</option><option value="0">Todo el historial</option></select>
+    <select id="impRange" onchange="S.strava.range=Number(this.value);save()">${[[30, "Últimos 30 días"], [90, "Últimos 90 días"], [0, "Todo el historial"]].map(([v, l]) => `<option value="${v}" ${v === (st.range ?? 90) ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label class="btn block center" style="margin-top:10px;color:var(--on-brand);font-size:16px;cursor:pointer">⬆ Elegir archivo de Strava (.zip o .csv)<input type="file" accept=".zip,.csv,application/zip,text/csv" class="hidden" onchange="A.importStrava(this.files[0]);this.value=''"></label>
     <div class="small muted" style="margin-top:6px">Las actividades ya importadas no se duplican. El archivo se lee en el teléfono, no se sube a ningún lado.</div>
     <details style="margin-top:8px"><summary class="small" style="cursor:pointer;color:var(--brand-dark);font-weight:600">¿Cómo descargo el archivo?</summary>
@@ -629,8 +629,8 @@ async function readZipEntry(file, match) {
       const lh = new DataView(await file.slice(local, local + 30).arrayBuffer());
       const start = local + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
       const blob = file.slice(start, start + comp);
-      if (method === 0) return blob.text();
-      if (method === 8) return new Response(blob.stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+      if (method === 0) return blob.arrayBuffer();
+      if (method === 8) return new Response(blob.stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer();
       throw new Error("Compresión no compatible");
     }
     p += 46 + nLen + xLen + cLen;
@@ -638,10 +638,23 @@ async function readZipEntry(file, match) {
   return null;
 }
 
-// CSV con comillas, comas y saltos de línea dentro de los campos
+// Texto en UTF-8 o UTF-16 (algunos programas guardan el CSV así)
+function decodeBytes(buf) {
+  const b = new Uint8Array(buf);
+  if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder("utf-16le").decode(b);
+  if (b[0] === 0xfe && b[1] === 0xff) return new TextDecoder("utf-16be").decode(b);
+  let zeros = 0;
+  for (let i = 1; i < Math.min(b.length, 400); i += 2) if (b[i] === 0) zeros++;
+  if (zeros > 50) return new TextDecoder("utf-16le").decode(b);
+  return new TextDecoder("utf-8").decode(b);
+}
+
+// CSV con comillas, separadores y saltos de línea dentro de los campos
 function parseCSV(text) {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  const sep = (text.split("\n")[0].match(/;/g) || []).length > (text.split("\n")[0].match(/,/g) || []).length ? ";" : ",";
+  const first = text.split("\n")[0];
+  const count = (ch) => first.split(ch).length - 1;
+  const sep = [",", ";", "\t"].sort((a, b) => count(b) - count(a))[0];
   const rows = []; let row = [], field = "", q = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -697,33 +710,39 @@ function metForType(t) {
 function stravaActivitiesFromCSV(text) {
   const rows = parseCSV(text);
   if (rows.length < 2) throw new Error("El archivo no tiene actividades");
-  const head = rows[0].map((h) => normalize(h).trim());
-  const find = (aliases, last = false) => {
-    const idx = head.map((h, i) => (aliases.some((a) => h === a || h.startsWith(a + " (")) ? i : -1)).filter((i) => i >= 0);
-    return idx.length ? (last ? idx.at(-1) : idx[0]) : -1;
-  };
+  const norm = (h) => normalize(h).replace(/[^a-z0-9]+/g, " ").trim();
+  const has = (h, ...words) => words.some((w) => h.includes(w));
+  // Busca la fila de títulos entre las primeras filas
+  let hi = 0;
+  for (let i = 0; i < Math.min(5, rows.length); i++) if (rows[i].some((h) => has(norm(h), "date", "fecha"))) { hi = i; break; }
+  const head = rows[hi].map(norm);
+  const pick = (test) => head.findIndex(test);
   const col = {
-    id: find(["activity id", "id de actividad", "id de la actividad"]),
-    date: find(["activity date", "fecha de la actividad", "fecha de actividad"]),
-    name: find(["activity name", "nombre de la actividad", "nombre de actividad"]),
-    type: find(["activity type", "tipo de actividad", "tipo de la actividad"]),
-    elapsed: find(["elapsed time", "tiempo transcurrido"]),
-    moving: find(["moving time", "tiempo en movimiento"]),
-    hr: find(["average heart rate", "frecuencia cardiaca media", "frecuencia cardiaca promedio", "frecuencia cardiaca prom."]),
-    kcal: find(["calories", "calorias"]),
+    id: pick((h) => /\bid\b/.test(h) && (has(h, "activ") || h === "id")),
+    date: pick((h) => has(h, "date", "fecha") && !has(h, "upload", "carga", "subida")),
+    name: pick((h) => has(h, "name", "nombre") && !has(h, "file", "archivo")),
+    type: pick((h) => has(h, "type", "tipo", "deporte", "sport") && !has(h, "workout", "entren")),
+    elapsed: pick((h) => has(h, "elapsed", "transcurrido", "tiempo total")),
+    moving: pick((h) => has(h, "moving", "movimiento")),
+    hr: pick((h) => has(h, "heart", "cardiac", "pulso") && has(h, "average", "avg", "media", "medio", "promedio", "prom")),
+    kcal: pick((h) => has(h, "calor")),
   };
-  const distCols = head.map((h, i) => (h === "distance" || h === "distancia" || h.startsWith("distance (") || h.startsWith("distancia (") ? i : -1)).filter((i) => i >= 0);
-  if (col.id < 0 || col.date < 0) throw new Error('No encontré las columnas de Strava en el archivo. ¿Es "activities.csv"?');
-  return rows.slice(1).map((r) => {
+  const distCols = head.map((h, i) => (/^(distance|distancia)( .*)?$/.test(h) ? i : -1)).filter((i) => i >= 0);
+  if (col.date < 0) {
+    const shown = rows[hi].slice(0, 6).map((h) => h.trim()).filter(Boolean).join(" | ");
+    throw new Error(`No reconozco este archivo. Sus primeras columnas son: ${shown || "(vacío)"}`);
+  }
+  return rows.slice(hi + 1).map((r) => {
     const date = parseStravaDate(r[col.date]);
-    if (!date || !r[col.id]) return null;
+    if (!date) return null;
     const secs = num(r[col.moving]) || num(r[col.elapsed]);
     // Strava trae "Distance" dos veces: la primera en km y la segunda en metros
     let meters = 0;
     if (distCols.length > 1) meters = num(r[distCols.at(-1)]);
     else if (distCols.length === 1) meters = num(r[distCols[0]]) * 1000;
     return {
-      id: String(r[col.id]).trim(), date, name: (r[col.name] || "").trim(), type: (r[col.type] || "").trim(),
+      id: col.id >= 0 && String(r[col.id] || "").trim() ? String(r[col.id]).trim() : "f:" + date.toISOString() + ":" + (r[col.name] || "").trim(),
+      date, name: (r[col.name] || "").trim(), type: (r[col.type] || "").trim(),
       minutes: r0(secs / 60), seconds: secs, meters, hr: num(r[col.hr]), kcal: num(r[col.kcal]),
     };
   }).filter(Boolean);
@@ -734,12 +753,14 @@ async function importStrava(file) {
   const range = Number($("#impRange")?.value || 90);
   setSyncStatus("Leyendo archivo…");
   try {
-    let text;
-    if (/\.zip$/i.test(file.name) || file.type.includes("zip")) {
-      text = await readZipEntry(file, (n) => /(^|\/)activities\.csv$/i.test(n));
-      if (text == null) throw new Error('El ZIP no contiene "activities.csv"');
-    } else text = await file.text();
-    const acts = stravaActivitiesFromCSV(text);
+    let buf;
+    const sig = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+    if (sig[0] === 0x50 && sig[1] === 0x4b) { // "PK" = es un ZIP, aunque el nombre no lo diga
+      buf = await readZipEntry(file, (n) => /(^|\/)activities\.csv$/i.test(n));
+      if (buf == null) throw new Error('El ZIP no contiene "activities.csv"');
+    } else buf = await file.arrayBuffer();
+    const acts = stravaActivitiesFromCSV(decodeBytes(buf));
+    if (!acts.length) throw new Error("No encontré actividades con fecha válida en el archivo");
     const known = new Set();
     for (const k in S.days) {
       for (const e of S.days[k].exercise || []) if (e.stravaId) known.add(String(e.stravaId));
@@ -757,7 +778,7 @@ async function importStrava(file) {
       });
       known.add(a.id); added++;
     }
-    S.strava = { lastImport: Date.now(), lastAdded: added, total: acts.length };
+    S.strava = { ...S.strava, lastImport: Date.now(), lastAdded: added, total: acts.length };
     save(); rerender();
     toast(added ? `Importadas ${added} actividades nuevas${estimatedCount ? ` (${estimatedCount} con calorías estimadas)` : ""}` : "No había actividades nuevas para importar");
   } catch (e) {
@@ -896,7 +917,7 @@ function viewAjustes() {
     </div>
     <button class="danger block" style="margin-top:10px" onclick="A.resetAll()">Borrar todos los datos</button>
   </div>
-  <div class="center small muted">MyControlFit · versión 1.1</div>`;
+  <div class="center small muted">MyControlFit · versión 1.2</div>`;
 }
 function saveProfile() {
   const n = (id) => Number(String($(id).value).replace(",", ".")) || 0;
