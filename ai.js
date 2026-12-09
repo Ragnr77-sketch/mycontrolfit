@@ -30,19 +30,27 @@ async function geminiPickModel(force = false) {
   };
   usable.sort((a, b) => score(b) - score(a));
   if (!usable.length) throw new Error("Tu clave no tiene modelos de Gemini disponibles");
-  conf.model = usable[0].name.replace(/^models\//, "");
+  // Guarda varios modelos ordenados: si el primero está saturado, se prueba el siguiente
+  conf.models = usable.filter((m) => !/pro/.test(m.name)).slice(0, 5).map((m) => m.name.replace(/^models\//, ""));
+  if (!conf.models.length) conf.models = [usable[0].name.replace(/^models\//, "")];
+  conf.model = conf.models[0];
   save();
   return conf.model;
 }
 
 function geminiError(status, data) {
   const msg = data?.error?.message || "";
-  if (status === 400 && /api key/i.test(msg)) return new Error("La clave de Gemini no es válida. Revísala en Perfil.");
-  if (status === 403) return new Error("La clave no tiene permiso para usar Gemini. Revisa que la creaste en Google AI Studio.");
-  if (status === 429) return new Error("Llegaste al límite gratuito de Gemini por ahora. Intenta en unos minutos.");
-  if (status === 404) return new Error("MODEL_NOT_FOUND");
-  return new Error(msg || "Error de Gemini (" + status + ")");
+  const err = (text, code) => Object.assign(new Error(text), { code });
+  if (status === 400 && /api key/i.test(msg)) return err("La clave de Gemini no es válida. Revísala en Perfil.", "KEY");
+  if (status === 403) return err("La clave no tiene permiso para usar Gemini. Revisa que la creaste en Google AI Studio.", "KEY");
+  if (status === 429) return err("Llegaste al límite gratuito de Gemini por ahora. Intenta en unos minutos.", "QUOTA");
+  if (status === 404) return err("El modelo de Gemini ya no está disponible.", "NOT_FOUND");
+  if (status >= 500 || /overload|high demand|unavailable|try again/i.test(msg)) {
+    return err("Gemini está saturado en este momento (le pasa seguido al nivel gratuito). Intenta de nuevo en unos minutos.", "BUSY");
+  }
+  return err(msg || "Error de Gemini (" + status + ")", "OTHER");
 }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Achica la foto (máx. 1024 px) para que el envío sea rápido y gaste menos cuota
 function shrinkImage(file, max = 1024) {
@@ -115,15 +123,27 @@ async function geminiAnalyze(dataUrl, note) {
     if (!text) throw new Error("Gemini no devolvió resultado (puede que la foto haya sido bloqueada). Prueba con otra foto.");
     return JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""));
   };
-  let model = await geminiPickModel();
-  try {
-    return await call(model);
-  } catch (e) {
-    if (e.message !== "MODEL_NOT_FOUND") throw e;
-    model = await geminiPickModel(true); // el modelo guardado ya no existe: buscar otro
-    return call(model);
+  await geminiPickModel();
+  if (!conf.models?.length) await geminiPickModel(true); // versiones antiguas guardaban un solo modelo
+  let refreshed = false, lastErr;
+  for (let round = 0; round < 2; round++) {
+    for (const model of conf.models) {
+      try {
+        const r = await call(model);
+        if (conf.model !== model) { conf.model = model; save(); }
+        return r;
+      } catch (e) {
+        lastErr = e;
+        if (e.code === "KEY") throw e;
+        if (e.code === "NOT_FOUND" && !refreshed) { refreshed = true; await geminiPickModel(true); round = -1; break; }
+        // BUSY / QUOTA / otros: probar el siguiente modelo (cada uno tiene su propio cupo)
+      }
+    }
+    if (round === 0) { setPhotoStatus("⏳ Gemini está ocupado, reintentando…"); await wait(4000); }
   }
+  throw lastErr;
 }
+function setPhotoStatus(t) { const el = document.querySelector("#photoBox .empty"); if (el) el.textContent = t; }
 
 // ---------- Interfaz ----------
 function renderPhotoTab() {

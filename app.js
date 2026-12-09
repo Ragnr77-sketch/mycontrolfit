@@ -967,7 +967,7 @@ function viewAjustes() {
     </div>
     <button class="danger block" style="margin-top:10px" onclick="A.resetAll()">Borrar todos los datos</button>
   </div>
-  <div class="center small muted">MyControlFit · versión 1.4</div>`;
+  <div class="center small muted">MyControlFit · versión 1.4.1</div>`;
 }
 function saveProfile() {
   const n = (id) => Number(String($(id).value).replace(",", ".")) || 0;
