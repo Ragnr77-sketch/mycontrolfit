@@ -70,6 +70,7 @@ const DEFAULT_STATE = () => ({
   savedMeals: [],
   weights: [],
   strava: { lastImport: 0, lastAdded: 0, total: 0 },
+  ai: { key: "", model: "" },
 });
 
 let S = load();
@@ -252,6 +253,7 @@ function viewDiario() {
       <div class="meal-actions">
         <button class="ghost" onclick="A.openPicker('${m}')">+ Agregar alimento</button>
         <button class="ghost" onclick="A.openPicker('${m}');A.startScanner()" aria-label="Escanear código de barras">📷 Escanear</button>
+        <button class="ghost" onclick="A.openPicker('${m}','foto')" aria-label="Calcular calorías con una foto">📸 Foto</button>
         ${items.length ? `<button class="ghost" onclick="A.saveMealModal('${m}')">Guardar como comida</button>` : `<button class="ghost" onclick="A.copyYesterday('${m}')">Copiar de ayer</button>`}
       </div>
     </div>`;
@@ -275,7 +277,7 @@ function openPicker(meal, tab = "buscar") {
 }
 function renderPicker() {
   const mealLabel = MEALS.find((m) => m[0] === picker.meal)[1];
-  const tabs = [["buscar", "Buscar"], ["online", "En línea"], ["mis", "Mis comidas"], ["crear", "Crear"]];
+  const tabs = [["buscar", "Buscar"], ["foto", "Foto"], ["online", "En línea"], ["mis", "Mías"], ["crear", "Crear"]];
   let body = "";
   if (picker.tab === "buscar") {
     body = `<input id="q" type="search" placeholder="Ej: marraqueta, palta, pollo…" value="${esc(picker.query)}" oninput="A.localSearch(this.value)" autocomplete="off">
@@ -288,6 +290,8 @@ function renderPicker() {
       <div class="row" style="margin-top:8px"><input id="manualCode" class="grow" inputmode="numeric" placeholder="…o escribe el número del código de barras" onkeydown="if(event.key==='Enter')A.manualCode()"><button class="secondary" onclick="A.manualCode()">Ir</button></div>
       <div class="small muted" style="margin-top:6px">Datos de Open Food Facts (base abierta y gratuita). Requiere internet.</div>
       <div id="results" style="margin-top:8px"></div>`;
+  } else if (picker.tab === "foto") {
+    body = renderPhotoTab();
   } else if (picker.tab === "mis") {
     body = S.savedMeals.length ? S.savedMeals.map((sm) => `<div class="result">
         <div class="grow" onclick="A.addSavedMeal('${sm.id}')"><div class="name">${esc(sm.name)}</div>
@@ -952,6 +956,8 @@ function viewAjustes() {
     <button class="block" onclick="A.saveProfile()">${p.setupDone ? "Guardar cambios" : "Guardar y comenzar"}</button>
   </div>
 
+  ${aiSettingsCard()}
+
   <div class="card">
     <h2>Respaldo de datos</h2>
     <div class="small muted">Tus datos viven solo en este teléfono. Descarga un respaldo de vez en cuando (por ejemplo, a Google Drive).</div>
@@ -961,7 +967,7 @@ function viewAjustes() {
     </div>
     <button class="danger block" style="margin-top:10px" onclick="A.resetAll()">Borrar todos los datos</button>
   </div>
-  <div class="center small muted">MyControlFit · versión 1.3</div>`;
+  <div class="center small muted">MyControlFit · versión 1.4</div>`;
 }
 function saveProfile() {
   const n = (id) => Number(String($(id).value).replace(",", ".")) || 0;
@@ -984,7 +990,8 @@ function saveProfile() {
   if (first) location.hash = "#hoy"; else rerender();
 }
 function exportData() {
-  const blob = new Blob([JSON.stringify(S, null, 1)], { type: "application/json" });
+  const copy = { ...S, ai: { key: "", model: "" } }; // la clave de Gemini no va en el respaldo
+  const blob = new Blob([JSON.stringify(copy, null, 1)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = `mycontrolfit-respaldo-${dateKey()}.json`;
@@ -997,8 +1004,10 @@ async function importData(file) {
     const data = JSON.parse(await file.text());
     if (!data.profile || !data.days) throw new Error();
     if (!confirm("Esto reemplazará los datos actuales por los del respaldo. ¿Continuar?")) return;
+    const keepAi = S.ai;
     localStorage.setItem(STORE, JSON.stringify(data));
     S = load();
+    if (!S.ai?.key) S.ai = keepAi;
     save(); toast("Respaldo restaurado"); rerender();
   } catch { toast("El archivo no es un respaldo válido"); }
 }

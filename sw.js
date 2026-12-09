@@ -1,6 +1,6 @@
 // Service worker: guarda la app para que funcione sin internet.
-const CACHE = "mcf-v5";
-const FILES = ["./", "index.html", "styles.css", "app.js", "foods.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
+const CACHE = "mcf-v6";
+const FILES = ["./", "index.html", "styles.css", "app.js", "foods.js", "ai.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
